@@ -1,0 +1,10 @@
+plugins { id 'com.android.application' version '9.5.2' }
+android {
+    namespace 'com.example.contactsblood'
+    compileSdk 36
+    defaultConfig { applicationId 'com.example.contactsblood'; minSdk 28; targetSdk 36; versionCode 1; versionName '1.0' }
+    sourceSets { main { manifest.srcFile 'AndroidManifest.xml'; java.srcDirs = ['java']; jniLibs.srcDirs = ['jniLibs'] } }
+    packaging { jniLibs { useLegacyPackaging true } }
+    buildTypes { release { signingConfig signingConfigs.debug } }
+    lint { checkReleaseBuilds false }
+}

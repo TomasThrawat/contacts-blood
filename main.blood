@@ -1,0 +1,119 @@
+namespace contacts
+
+extern service Bridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view"
+}
+
+extern service Phone {
+    fn dial(number: [u8]) = "app_dial"
+    fn natives(vm: u64) = "app_register_natives"
+}
+
+pub struct Contact {
+    pub name: str
+    pub phone: str
+}
+
+@derive(Copy)
+pub enum Msg {
+    Call(u64)
+}
+
+pub struct State {
+    pub people: Vec<Contact> = []
+    pub dial: Option<u64> = .None
+}
+
+pub struct Session {
+    pub surface: ui.android.Surface<Msg>
+    pub state: State
+}
+
+pub fn parse(text: str) -> Vec<Contact> {
+    let out: Vec<Contact> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 2 { out.push(Contact { name: parts[0].clone(), phone: parts[1].clone() }) }
+    }
+    out
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.light()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+    let row = v.style(ui.Style { bg: .Some(t.surface), radius: 14.0, pad: ui.Insets.all(12.0) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let plain = v.style(ui.Style {})
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        v.text("title", "جهات الاتصال", title)
+        if s.people.is_empty() { v.text("empty", "لا توجد جهات اتصال بعد.", muted) }
+        v.scroll("list", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            for i in 0..s.people.len() {
+                v.col("c${i}", ui.Box { gap: 4.0, style: row }) { mut v =>
+                    v.on_click(.Call(i))
+                    v.text("n", s.people[i].name, plain)
+                    v.text("p", s.people[i].phone, muted)
+                }
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Call(i) => s.dial = .Some(i)
+    }
+    move cmds
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge, Phone } {
+    let _ = reserved
+    Phone.natives(vm)
+    Bridge.register(vm)
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let session = Session { surface: ui.android.Surface.new<Msg>(1024, ui.tokens.Theme.Light), state: State {} }
+    match std.hot.try_box_new(move session) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool {
+    std.hot.try_box_drop<Session>(handle)
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out.len()
+    0
+}
+
+@export("blood_android_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { Phone, ui.WindowHost, ui.AndroidViewHost } {
+    let _ = reduce_motion
+    let reply = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        if kind == ui.android.EV_EXTERNAL {
+            let body = try { std.text.from_utf8_slice(text)? } catch { std.Malformed => "" }
+            s.state.people = parse(body)
+            s.surface.inner.window.invalidate()
+        } else {
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+            ui.android.route_with(mut s.surface.inner.window, mut s.state, ev, draw, on)
+            if s.state.dial is .Some(i) {
+                Phone.dial(std.bytes.of_str(s.state.people[i].phone).view_of())
+                s.state.dial = .None
+            }
+            if kind == 1 { s.surface.frame_with(s.state, handle, draw) }
+        }
+        s.surface.view_requests(handle, 0, false)
+    }
+    reply ?? 0
+}

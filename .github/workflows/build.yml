@@ -1,0 +1,35 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 9.9.2 }
+      - name: Install Blood and copy the Android host
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o /tmp/install.sh
+          sh /tmp/install.sh --version 0.0.28
+          git clone -q --depth 1 --branch v0.0.28 https://github.com/anomalyco/blood /tmp/blood
+          ui=/tmp/blood/pkg/ui
+          mkdir -p android mac java/org/bloodlang/ui jniLibs/arm64-v8a
+          cp -r $ui/android/AndroidApp.h $ui/android/host android/
+          cp $ui/ui_host_abi.h $ui/ui_host_abi_gen.h $ui/ui_clips.h $ui/ui_icons.h $ui/ui_ime.h .
+          cp $ui/mac/ui_types.h mac/
+          cp $ui/android/java/org/bloodlang/ui/*.java java/org/bloodlang/ui/
+      - name: Build native library
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood pkg lock
+          blood build contacts.main --emit cdylib --target android-arm64 -o jniLibs/arm64-v8a/libapp.so
+      - run: gradle assembleRelease
+      - run: |
+          cp build/outputs/apk/release/*.apk contacts-blood-arm64.apk
+          gh release create "build-${{ github.run_number }}" contacts-blood-arm64.apk --title "Contacts (Blood) ${{ github.run_number }}" --notes "arm64 APK" --target "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
