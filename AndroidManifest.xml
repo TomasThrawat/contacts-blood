@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <application android:label="جهات الاتصال (Blood)" android:supportsRtl="true"
+    <application android:icon="@mipmap/ic_launcher" android:enableOnBackInvokedCallback="true" android:label="جهات الاتصال (Blood)" android:supportsRtl="true"
         android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

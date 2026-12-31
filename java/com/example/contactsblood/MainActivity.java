@@ -16,14 +16,16 @@ import java.util.LinkedHashSet;
 
 public final class MainActivity extends Activity {
     static { System.loadLibrary("app"); }
-    private static native String takeDial();
+    private static native byte[] take(int slot);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private BloodView view;
     private final Runnable poll = new Runnable() {
         @Override public void run() {
-            String number = takeDial();
-            if (number != null) startActivity(new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)));
+            persist();
+            byte[] number = take(0);
+            if (number != null) startActivity(new Intent(Intent.ACTION_DIAL,
+                    Uri.fromParts("tel", new String(number, StandardCharsets.UTF_8), null)));
             ui.postDelayed(this, 100);
         }
     };
@@ -40,27 +42,37 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        persist();
         ui.post(poll);
-        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) load();
+        load();
     }
 
     @Override protected void onPause() {
         ui.removeCallbacks(poll);
+        persist();
         super.onPause();
     }
 
+    private void persist() {
+        byte[] data = take(1);
+        if (data != null) getSharedPreferences("contacts", MODE_PRIVATE).edit()
+                .putString("store", new String(data, StandardCharsets.UTF_8)).apply();
+    }
+
     private void load() {
+        String store = getSharedPreferences("contacts", MODE_PRIVATE).getString("store", "");
+        boolean allowed = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
         new Thread(() -> {
             LinkedHashSet<String> rows = new LinkedHashSet<>();
-            try (Cursor c = getContentResolver().query(Phone.CONTENT_URI,
+            try (Cursor c = !allowed ? null : getContentResolver().query(Phone.CONTENT_URI,
                     new String[] { Phone.DISPLAY_NAME, Phone.NUMBER }, null, null, Phone.DISPLAY_NAME)) {
                 while (c != null && c.moveToNext()) {
                     String name = c.getString(0), number = c.getString(1);
                     if (name != null && number != null)
-                        rows.add(name.replaceAll("[\t\r\n]", " ") + "\t" + number.replaceAll("[\t\r\n]", " "));
+                        rows.add("P\t" + name.replaceAll("[\t\r\n]", " ") + "\t" + number.replaceAll("[\t\r\n]", " "));
                 }
             }
-            send(String.join("\n", rows).getBytes(StandardCharsets.UTF_8));
+            send((store + String.join("\n", rows)).getBytes(StandardCharsets.UTF_8));
         }).start();
     }
 

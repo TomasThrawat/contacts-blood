@@ -6,8 +6,18 @@ extern service Bridge {
 
 extern service Phone {
     fn dial(number: [u8]) = "app_dial"
+    fn save(data: [u8]) = "app_save"
     fn natives(vm: u64) = "app_register_natives"
 }
+
+const GREEN: u32 = 0x0F5F56u32
+const INK: u32 = 0x14211Fu32
+const MUTED: u32 = 0x52605Du32
+const BG: u32 = 0xF6F8F7u32
+const LINE: u32 = 0xCDD8D5u32
+const WHITE: u32 = 0xFFFFFFu32
+const RED: u32 = 0xB91C1Cu32
+const PALETTE: [u32; 6] = [0x0F5F56u32, 0x9A3412u32, 0x1D4ED8u32, 0x6B21A8u32, 0x9D174Du32, 0x374151u32]
 
 pub struct Contact {
     pub name: str
@@ -16,59 +26,302 @@ pub struct Contact {
 
 @derive(Copy)
 pub enum Msg {
-    Call(u64)
+    Open(u64)
+    Add
+    Back
+    Edit
+    Call
+    Ask
+    Cancel
+    Delete
+    Save
 }
 
 pub struct State {
     pub people: Vec<Contact> = []
-    pub dial: Option<u64> = .None
+    pub removed: Vec<str> = []
+    pub screen: u32 = 0
+    pub current: Option<u64> = .None
+    pub confirm: bool = false
+    pub query: ui.android.Editor
+    pub name: ui.android.Editor
+    pub phone: ui.android.Editor
+    pub ready: bool = false
+    pub dirty: bool = false
+    pub dial: bool = false
 }
 
 pub struct Session {
     pub surface: ui.android.Surface<Msg>
     pub state: State
+    pub fonts: bool = false
 }
 
-pub fn parse(text: str) -> Vec<Contact> {
-    let out: Vec<Contact> = []
-    for line in text.lines() {
-        let parts = line.split("\t")
-        if parts.len() == 2 { out.push(Contact { name: parts[0].clone(), phone: parts[1].clone() }) }
+pub fn editor(hint: str, keyboard: ui.android.Keyboard) -> ui.android.Editor {
+    ui.android.Editor { placeholder: hint.clone(), keyboard, rgb: INK, hint_rgb: MUTED, height: 50.0 }
+}
+
+pub fn key_of(c: Contact) -> str {
+    let k = c.name.trim().clone()
+    k.push("|")
+    k.push(c.phone.replace(" ", "").replace("-", ""))
+    k
+}
+
+pub fn initial(name: str) -> str {
+    let t = name.trim()
+    if t.is_empty() { return "" }
+    let n: u64 = 1
+    while n < t.len() && (t.byte(n) & 192u8) == 128u8 { n += 1 }
+    let first = t[0..n].clone()
+    if first == "إ" || first == "آ" || first == "ا" { return "أ" }
+    first
+}
+
+pub fn has(s: State, k: str) -> bool {
+    for c in s.people { if key_of(c) == k { return true } }
+    false
+}
+
+pub fn gone(s: State, k: str) -> bool {
+    for r in s.removed { if r == k { return true } }
+    false
+}
+
+pub fn load(mut s: State, data: str) {
+    s.people = []
+    s.removed = []
+    for line in data.lines() {
+        let p = line.split("\t")
+        if p.len() == 2 && p[0] == "R" { s.removed.push(p[1].clone()) }
+        if p.len() == 3 {
+            let c = Contact { name: p[1].clone(), phone: p[2].clone() }
+            let k = key_of(c)
+            if p[0] == "C" && !has(s, k) { s.people.push(move c) } else if p[0] == "P" && !has(s, k) && !gone(s, k) {
+                s.people.push(move c)
+                s.dirty = true
+            }
+        }
+    }
+    s.people.sort_by({ a, b => a.name.cmp(b.name) })
+    s.ready = true
+}
+
+pub fn dump(s: State) -> str {
+    let out = ""
+    for c in s.people { out.push("C\t${c.name}\t${c.phone}\n") }
+    for r in s.removed {
+        out.push("R\t")
+        out.push(r)
+        out.push("\n")
     }
     out
 }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.light()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0), direction: .RightToLeft })
-    let title = v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
-    let row = v.style(ui.Style { bg: .Some(t.surface), radius: 14.0, pad: ui.Insets.all(12.0) })
-    let muted = v.style(ui.Style { color: .Some(t.muted) })
-    let plain = v.style(ui.Style {})
-    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
-        v.text("title", "جهات الاتصال", title)
-        if s.people.is_empty() { v.text("empty", "لا توجد جهات اتصال بعد.", muted) }
-        v.scroll("list", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-            for i in 0..s.people.len() {
-                v.col("c${i}", ui.Box { gap: 4.0, style: row }) { mut v =>
-                    v.on_click(.Call(i))
-                    v.text("n", s.people[i].name, plain)
-                    v.text("p", s.people[i].phone, muted)
+fn text_style(mut v: ui.View<Msg>, size: f32, color: u32, bold: bool) -> ui.StyleId {
+    let face = if bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(color, 1.0)), font: ui.Font.sized(size, face) })
+}
+
+fn tile(mut v: ui.View<Msg>, color: u32, radius: f32, pad: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), radius, pad: ui.Insets.all(pad) })
+}
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: f32, bg: u32, fg: u32, radius: f32, move msg: Msg) {
+    let style = tile(mut v, bg, radius, 6.0)
+    v.col(key, ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(msg)
+        let t = text_style(mut v, 16.0, fg, true)
+        v.text("t", label, t)
+    }
+}
+
+fn avatar(mut v: ui.View<Msg>, name: str, size: f32) {
+    let sum: u64 = 0
+    for i in 0..name.len() { sum += name.byte(i).to_u64() }
+    let style = tile(mut v, PALETTE[sum % 6], size / 2.0, 0.0)
+    v.col("av", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style }) { mut v =>
+        let t = text_style(mut v, size * 0.42, WHITE, true)
+        v.text("l", initial(name), t)
+    }
+}
+
+fn input(mut v: ui.View<Msg>, key: str, label: str, e: ui.android.Editor) {
+    e.declare(mut v, key, label, ui.Style {
+        bg: .Some(ui.Color.from_rgb(WHITE, 1.0)), radius: 12.0, border_w: 1.0
+        border: .Some(ui.Color.from_rgb(LINE, 1.0)), pad: ui.Insets.all(14.0)
+    })
+}
+
+fn home(s: State, mut v: ui.View<Msg>) {
+    let h = text_style(mut v, 30.0, INK, true)
+    v.text("title", "جهات الاتصال", h)
+    input(mut v, "q", "بحث في جهات الاتصال", s.query)
+    let q = std.text.ascii_lower_str(s.query.value.trim())
+    v.scroll("list", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+        let last = ""
+        let shown: u64 = 0
+        for i in 0..s.people.len() {
+            if !std.text.ascii_lower_str(s.people[i].name).contains(q) && !s.people[i].phone.contains(q) { continue }
+            shown += 1
+            let letter = initial(s.people[i].name)
+            if letter != last {
+                let l = text_style(mut v, 15.0, GREEN, true)
+                v.text("h${i}", letter, l)
+                last = letter.clone()
+            }
+            let style = tile(mut v, WHITE, 14.0, 10.0)
+            v.row("c${i}", ui.Box { gap: 12.0, align: .Center, style }) { mut v =>
+                v.on_click(.Open(i))
+                avatar(mut v, s.people[i].name, 44.0)
+                v.col("x", ui.Box { gap: 2.0 }) { mut v =>
+                    let n = text_style(mut v, 16.0, INK, true)
+                    v.text("n", s.people[i].name, n)
+                    let p = text_style(mut v, 13.0, MUTED, false)
+                    v.text("p", s.people[i].phone, p)
                 }
             }
+        }
+        if shown == 0 {
+            let m = text_style(mut v, 16.0, MUTED, false)
+            v.text("empty", if q.is_empty() { "لا توجد جهات اتصال بعد. اضغط + للإضافة." } else { "لا توجد نتائج." }, m)
+        }
+    }
+    v.row("fab", ui.Box { justify: .End }) { mut v =>
+        button(mut v, "add", "+", .Fixed(60.0), 60.0, GREEN, WHITE, 18.0, .Add)
+    }
+}
+
+fn detail(s: State, i: u64, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+        button(mut v, "back", "›", .Fixed(48.0), 48.0, WHITE, INK, 12.0, .Back)
+        button(mut v, "edit", "تعديل", .Fixed(72.0), 48.0, BG, GREEN, 12.0, .Edit)
+    }
+    v.col("who", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        avatar(mut v, s.people[i].name, 104.0)
+        let n = text_style(mut v, 26.0, INK, true)
+        v.text("n", s.people[i].name, n)
+    }
+    button(mut v, "call", "اتصال", .Fill, 72.0, 0xDCEFEAu32, 0x0A443Du32, 14.0, .Call)
+    let card = tile(mut v, WHITE, 16.0, 14.0)
+    v.col("card", ui.Box { gap: 4.0, style: card }) { mut v =>
+        let m = text_style(mut v, 13.0, MUTED, false)
+        v.text("k", "الهاتف المحمول", m)
+        let p = text_style(mut v, 16.0, INK, false)
+        v.text("p", s.people[i].phone, p)
+    }
+    if s.confirm {
+        let box = tile(mut v, WHITE, 16.0, 16.0)
+        v.col("confirm", ui.Box { gap: 10.0, style: box }) { mut v =>
+            let t = text_style(mut v, 18.0, INK, true)
+            v.text("q", "حذف ${s.people[i].name}؟", t)
+            button(mut v, "yes", "حذف", .Fill, 48.0, RED, WHITE, 14.0, .Delete)
+            button(mut v, "no", "إلغاء", .Fill, 48.0, BG, INK, 14.0, .Cancel)
+        }
+    } else {
+        button(mut v, "del", "حذف جهة الاتصال", .Fill, 48.0, WHITE, RED, 14.0, .Ask)
+    }
+}
+
+fn form(s: State, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        button(mut v, "back", "›", .Fixed(48.0), 48.0, WHITE, INK, 12.0, .Back)
+        let t = text_style(mut v, 22.0, INK, true)
+        v.text("t", if s.current.is_none() { "جهة اتصال جديدة" } else { "تعديل جهة الاتصال" }, t)
+    }
+    v.col("fields", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        let l = text_style(mut v, 16.0, INK, true)
+        v.text("ln", "الاسم", l)
+        input(mut v, "name", "الاسم", s.name)
+        v.text("lp", "رقم الهاتف", l)
+        input(mut v, "phone", "رقم الهاتف", s.phone)
+    }
+    button(mut v, "save", "حفظ جهة الاتصال", .Fill, 54.0, GREEN, WHITE, 14.0, .Save)
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 1.0)), pad: ui.Insets.all(20.0), direction: .RightToLeft })
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        if s.screen != 0 { v.key(.Escape, ui.Mods {}, .Back) }
+        if s.screen == 2 {
+            form(s, mut v)
+        } else if s.screen == 1 && s.current is .Some(i) {
+            detail(s, i, mut v)
+        } else {
+            home(s, mut v)
         }
     }
 }
 
+fn forget(mut s: State, move k: str) {
+    if !gone(s, k) { s.removed.push(move k) }
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .Call(i) => s.dial = .Some(i)
+        .Open(i) => { s.current = .Some(i); s.screen = 1; s.confirm = false }
+        .Add => {
+            s.current = .None
+            s.name = editor("", .Text)
+            s.phone = editor("", .Number)
+            s.screen = 2
+        }
+        .Back => {
+            s.screen = if s.screen == 2 && s.current.is_some() { 1 } else { 0 }
+            s.confirm = false
+        }
+        .Edit => if s.current is .Some(i) {
+            s.name = editor("", .Text)
+            s.phone = editor("", .Number)
+            s.name.set(s.people[i].name.clone(), s.people[i].name.len(), s.people[i].name.len())
+            s.phone.set(s.people[i].phone.clone(), s.people[i].phone.len(), s.people[i].phone.len())
+            s.screen = 2
+        }
+        .Call => s.dial = true
+        .Ask => s.confirm = true
+        .Cancel => s.confirm = false
+        .Delete => if s.current is .Some(i) && s.ready {
+            forget(mut s, key_of(s.people[i]))
+            drop(mut s, i)
+            s.screen = 0
+            s.current = .None
+            s.dirty = true
+        }
+        .Save => {
+            let name = s.name.value.trim().clone()
+            let phone = s.phone.value.trim().clone()
+            if s.ready && !name.is_empty() && !phone.is_empty() {
+                let c = Contact { name: move name, phone: move phone }
+                if s.current is .Some(i) {
+                    if key_of(s.people[i]) != key_of(c) { forget(mut s, key_of(s.people[i])) }
+                    drop(mut s, i)
+                }
+                s.people.push(move c)
+                s.people.sort_by({ a, b => a.name.cmp(b.name) })
+                s.screen = 0
+                s.current = .None
+                s.dirty = true
+            }
+        }
     }
     move cmds
 }
 
+fn drop(mut s: State, at: u64) {
+    let keep: Vec<Contact> = []
+    for i in 0..s.people.len() {
+        if i != at { keep.push(Contact { name: s.people[i].name.clone(), phone: s.people[i].phone.clone() }) }
+    }
+    s.people = move keep
+}
+
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) { contacts.draw(s, mut v) }
+    fn on(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) { let _ = contacts.on(mut s, msg, ui.Cmds.new<Msg>()) }
+}
+
 @export("JNI_OnLoad")
-pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge, Phone } {
+pub fn on_load(vm: u64, reserved: u64) -> i32 needs { Bridge, Phone } {
     let _ = reserved
     Phone.natives(vm)
     Bridge.register(vm)
@@ -77,7 +330,8 @@ pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge, Phone } {
 @export("blood_android_open")
 pub fn open(snapshot: [u8]) -> u64 {
     let _ = snapshot
-    let session = Session { surface: ui.android.Surface.new<Msg>(1024, ui.tokens.Theme.Light), state: State {} }
+    let state = State { query: editor("ابحث بالاسم أو الرقم", .Text), name: editor("", .Text), phone: editor("", .Number) }
+    let session = Session { surface: ui.android.Surface.new<Msg>(8192, ui.tokens.Theme.Light), state: move state }
     match std.hot.try_box_new(move session) {
         .Ok(h) => h
         .Err(_) => 0
@@ -96,24 +350,69 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
     0
 }
 
+@export("blood_android_editor")
+pub fn native_editor(handle: u64, mut out: [u8]) -> u64 {
+    let cap = out.len()
+    let got = std.hot.try_with_box_mut<Session, (u64, Vec<u8>)>(handle) { s =>
+        let buf = Vec.filled<u8>(cap, 0)
+        let id = s.surface.inner.window.focused()
+        let at: u64 = 0
+        for f in s.surface.inner.window.slab.v.fields {
+            if f.id == id { break }
+            at += 1
+        }
+        let n = if s.state.screen == 0 { s.state.query.write(s.surface, id, mut buf.items.slice_mut(0, cap)) } else if at == 0 { s.state.name.write(s.surface, id, mut buf.items.slice_mut(0, cap)) } else { s.state.phone.write(s.surface, id, mut buf.items.slice_mut(0, cap)) }
+        (n, move buf)
+    }
+    let .Some(r) = got else { return 0 }
+    let (n, buf) = move r
+    if n <= cap {
+        for i in 0..n { out[i] = buf[i] }
+    }
+    n
+}
+
 @export("blood_android_event")
 pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { Phone, ui.WindowHost, ui.AndroidViewHost } {
     let _ = reduce_motion
     let reply = std.hot.try_with_box_mut<Session, u32>(handle) { mut s =>
+        if !s.fonts {
+            s.fonts = true
+            let _ = ui.android.font(handle, ui.FACE_REGULAR, "fonts/plex_regular.ttf", 0, false)
+            let _ = ui.android.font(handle, ui.FACE_SEMIBOLD, "fonts/plex_bold.ttf", 0, false)
+        }
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        let overlay = false
         if kind == ui.android.EV_EXTERNAL {
-            let body = try { std.text.from_utf8_slice(text)? } catch { std.Malformed => "" }
-            s.state.people = parse(body)
+            let body = try { std.text.from_utf8_slice(text)? } catch { std.Malformed => return 0u32 }
+            load(mut s.state, body)
             s.surface.inner.window.invalidate()
         } else {
-            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-            ui.android.route_with(mut s.surface.inner.window, mut s.state, ev, draw, on)
-            if s.state.dial is .Some(i) {
-                Phone.dial(std.bytes.of_str(s.state.people[i].phone).view_of())
-                s.state.dial = .None
+            let id = s.surface.inner.window.focused()
+            let at: u64 = 0
+            for f in s.surface.inner.window.slab.v.fields {
+                if f.id == id { break }
+                at += 1
             }
-            if kind == 1 { s.surface.frame_with(s.state, handle, draw) }
+            let changed = if s.state.screen == 0 { s.state.query.receive(id, ev, text) } else if at == 0 { s.state.name.receive(id, ev, text) } else { s.state.phone.receive(id, ev, text) }
+            if changed { s.surface.inner.window.invalidate() }
+            ui.android.route_with(mut s.surface.inner.window, mut s.state, ev, draw, on)
+            if s.state.dial {
+                s.state.dial = false
+                if s.state.current is .Some(i) { Phone.dial(std.bytes.of_str(s.state.people[i].phone).view_of()) }
+            }
+            if kind == 1 {
+                s.surface.step(s.state, handle)
+                overlay = s.surface.overlay(s.surface.inner.window.focused())
+                s.surface.show(handle)
+            }
         }
-        s.surface.view_requests(handle, 0, false)
+        if s.state.dirty {
+            s.state.dirty = false
+            Phone.save(std.bytes.of_str(dump(s.state)).view_of())
+        }
+        let flags = s.surface.view_requests(handle, if overlay { 4096u32 } else { 0u32 }, false)
+        if s.state.screen != 0 { flags | ui.android.REQ_BACK } else { flags }
     }
     reply ?? 0
 }
