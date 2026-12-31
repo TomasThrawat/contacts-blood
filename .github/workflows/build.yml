@@ -21,6 +21,7 @@ jobs:
           cp -r $ui/android/AndroidApp.h $ui/android/host android/
           cp $ui/ui_host_abi.h $ui/ui_host_abi_gen.h $ui/ui_clips.h $ui/ui_icons.h $ui/ui_ime.h .
           cp $ui/mac/ui_types.h mac/
+          cp $ui/android/java/org/bloodlang/ui/*.java java/org/bloodlang/ui/
       - name: Build native library
         run: |
           export PATH="$HOME/.blood/bin:$PATH"
